@@ -1,0 +1,5 @@
+INFO:     Will watch for changes in these directories: ['/home/mguazzardo/notion3/backend']
+INFO:     Uvicorn running on http://0.0.0.0:8002 (Press CTRL+C to quit)
+INFO:     Started reloader process [458976] using WatchFiles
+ERROR:    Error loading ASGI app. Could not import module "app.main".
+INFO:     Stopping reloader process [458976]
