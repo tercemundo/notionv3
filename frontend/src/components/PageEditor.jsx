@@ -16,6 +16,7 @@ import Picker from '@emoji-mart/react'
 import data from '@emoji-mart/data'
 import BlockItem from './BlockItem'
 import VersionHistoryPanel from './VersionHistoryPanel'
+import useWordCount from '../hooks/useWordCount'
 import api from '../services/api'
 import html2pdf from 'html2pdf.js'
 
@@ -66,6 +67,7 @@ export default function PageEditor({ pageId, workspaceId, onPageUpdated, userRol
   const [coverTab, setCoverTab] = useState('gradients')
   const [showWiki, setShowWiki] = useState(false)
   const [fullWidth, setFullWidth] = useState(() => localStorage.getItem('pageFullWidth') === 'true')
+  const { setCounts } = useWordCount()
   const [isPinned, setIsPinned] = useState(false)
   const [isLocked, setIsLocked] = useState(false)
   const [exportMenu, setExportMenu] = useState(null)
@@ -167,6 +169,23 @@ export default function PageEditor({ pageId, workspaceId, onPageUpdated, userRol
       if (onPageUpdated) onPageUpdated()
     } catch (err) { console.error(err) }
   }, [pageId, workspaceId, userRole, onPageUpdated])
+
+  useEffect(() => {
+    let words = 0
+    let chars = 0
+    blocks.forEach(b => {
+      const text = (b.content || '').replace(/<[^>]+>/g, '').trim()
+      if (text) {
+        chars += text.length
+        words += text.split(/\s+/).filter(Boolean).length
+      }
+    })
+    if (title) {
+      chars += title.length
+      words += title.split(/\s+/).filter(Boolean).length
+    }
+    setCounts(words, chars)
+  }, [blocks, title, setCounts])
 
   const handleTitleChange = (e) => {
     const val = e.target.value

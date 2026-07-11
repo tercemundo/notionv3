@@ -25,6 +25,7 @@ def build_page_tree(pages: List[Page], parent_id=None):
             tree.append(PageTreeResponse(
                 id=p.id, title=p.title, icon=p.icon,
                 is_favorite=bool(p.is_favorite) if p.is_favorite is not None else False,
+                is_archived=bool(p.is_archived) if p.is_archived is not None else False,
                 is_wiki=bool(p.is_wiki) if p.is_wiki is not None else False,
                 verified=bool(p.verified) if p.verified is not None else False,
                 owner_id=p.owner_id, teamspace_id=p.teamspace_id,
@@ -38,7 +39,7 @@ def list_pages(workspace_id: int, db: Session = Depends(get_db), current_user: U
     ws = db.query(Workspace).filter(Workspace.id == workspace_id).first()
     if not ws:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    pages = db.query(Page).filter(Page.workspace_id == workspace_id).all()
+    pages = db.query(Page).filter(Page.workspace_id == workspace_id, Page.is_archived == False).all()
     return build_page_tree(pages)
 
 
@@ -155,14 +156,60 @@ def update_page(workspace_id: int, page_id: int, page_data: PageUpdate,
     return PageResponse.model_validate(page)
 
 
+@router.get("/trash/list", response_model=list[PageResponse])
+def list_trash(workspace_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    pages = db.query(Page).filter(
+        Page.workspace_id == workspace_id, Page.is_archived == True
+    ).order_by(Page.updated_at.desc()).all()
+    return [PageResponse.model_validate(p) for p in pages]
+
+
+@router.delete("/trash/all", status_code=204)
+def empty_trash(workspace_id: int,
+                db: Session = Depends(get_db), current_user: User = Depends(require_editor_or_admin)):
+    pages = db.query(Page).filter(
+        Page.workspace_id == workspace_id, Page.is_archived == True
+    ).all()
+    for page in pages:
+        db.query(Block).filter(Block.page_id == page.id).delete()
+        db.delete(page)
+    db.commit()
+
+
+@router.post("/trash/{page_id}/restore", response_model=PageResponse)
+def restore_page(workspace_id: int, page_id: int,
+                 db: Session = Depends(get_db), current_user: User = Depends(require_editor_or_admin)):
+    page = db.query(Page).filter(Page.id == page_id, Page.workspace_id == workspace_id).first()
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+    if not page.is_archived:
+        raise HTTPException(status_code=400, detail="Page is not archived")
+    page.is_archived = False
+    db.commit()
+    db.refresh(page)
+    return PageResponse.model_validate(page)
+
+
+@router.delete("/trash/{page_id}", status_code=204)
+def permanent_delete_page(workspace_id: int, page_id: int,
+                          db: Session = Depends(get_db), current_user: User = Depends(require_editor_or_admin)):
+    page = db.query(Page).filter(Page.id == page_id, Page.workspace_id == workspace_id).first()
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+    if not page.is_archived:
+        raise HTTPException(status_code=400, detail="Page must be archived first")
+    db.query(Block).filter(Block.page_id == page_id).delete()
+    db.delete(page)
+    db.commit()
+
+
 @router.delete("/{page_id}", status_code=204)
 def delete_page(workspace_id: int, page_id: int,
                 db: Session = Depends(get_db), current_user: User = Depends(require_editor_or_admin)):
     page = db.query(Page).filter(Page.id == page_id, Page.workspace_id == workspace_id).first()
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
-    db.query(Block).filter(Block.page_id == page_id).delete()
-    db.delete(page)
+    page.is_archived = True
     db.commit()
 
 
@@ -190,6 +237,46 @@ def upload_cover(workspace_id: int, page_id: int, file: UploadFile = File(...),
     db.commit()
     db.refresh(page)
     return {"cover": page.cover}
+
+
+@router.delete("/{page_id}/cover", status_code=204)
+def remove_cover(workspace_id: int, page_id: int,
+                 db: Session = Depends(get_db), current_user: User = Depends(require_editor_or_admin)):
+    page = db.query(Page).filter(Page.id == page_id, Page.workspace_id == workspace_id).first()
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+    import os
+    if page.cover and page.cover.startswith("uploads/"):
+        try:
+            os.remove(page.cover)
+        except OSError:
+            pass
+    page.cover = None
+    db.commit()
+
+
+@router.get("/search")
+def search_pages_and_blocks(workspace_id: int, q: str = Query(..., min_length=1),
+                            db: Session = Depends(get_db),
+                            current_user: User = Depends(get_current_user)):
+    matching_pages = db.query(Page).filter(
+        Page.workspace_id == workspace_id,
+        Page.title.ilike(f"%{q}%"),
+        Page.is_archived == False
+    ).limit(20).all()
+
+    matching_blocks = db.query(Block, Page.title.label("page_title")).join(Page).filter(
+        Page.workspace_id == workspace_id,
+        Block.content.ilike(f"%{q}%"),
+        Page.is_archived == False
+    ).limit(20).all()
+
+    return {
+        "pages": [{"id": p.id, "title": p.title, "icon": p.icon or "📄",
+                    "verified": p.verified, "is_wiki": p.is_wiki} for p in matching_pages],
+        "blocks": [{"id": b.Block.id, "page_id": b.Block.page_id, "page_title": b.page_title,
+                     "content": b.Block.content[:150]} for b in matching_blocks],
+    }
 
 
 @router.post("/{page_id}/public")
@@ -234,28 +321,6 @@ def get_blocks_ordered(workspace_id: int, page_id: int,
         raise HTTPException(status_code=404, detail="Page not found")
     blocks = db.query(Block).filter(Block.page_id == page_id).order_by(Block.order).all()
     return [BlockResponse.model_validate(b) for b in blocks]
-
-
-@router.get("/search")
-def search_pages_and_blocks(workspace_id: int, q: str = Query(..., min_length=1),
-                            db: Session = Depends(get_db),
-                            current_user: User = Depends(get_current_user)):
-    matching_pages = db.query(Page).filter(
-        Page.workspace_id == workspace_id,
-        Page.title.ilike(f"%{q}%")
-    ).limit(20).all()
-
-    matching_blocks = db.query(Block, Page.title.label("page_title")).join(Page).filter(
-        Page.workspace_id == workspace_id,
-        Block.content.ilike(f"%{q}%")
-    ).limit(20).all()
-
-    return {
-        "pages": [{"id": p.id, "title": p.title, "icon": p.icon or "📄",
-                    "verified": p.verified, "is_wiki": p.is_wiki} for p in matching_pages],
-        "blocks": [{"id": b.Block.id, "page_id": b.Block.page_id, "page_title": b.page_title,
-                     "content": b.Block.content[:150]} for b in matching_blocks],
-    }
 
 
 @router.get("/{page_id}/backlinks")

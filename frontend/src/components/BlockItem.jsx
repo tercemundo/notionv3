@@ -11,6 +11,7 @@ import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import InlineToolbar from './InlineToolbar'
 import DatabaseBlock from './DatabaseBlock'
+import SingleImageDropzone from './SingleImageDropzone'
 import hljs from 'highlight.js'
 import 'highlight.js/styles/github.css'
 import CommentPanel from './CommentPanel'
@@ -91,6 +92,8 @@ export default function BlockItem({ block, pageId, onUpdate, onDelete, onConvert
   const [toggleOpen, setToggleOpen] = useState(false)
   const [colCount, setColCount] = useState(2)
   const [codeLang, setCodeLang] = useState('')
+  const [fileUploading, setFileUploading] = useState(false)
+  const [fileMeta, setFileMeta] = useState(null)
   const [commentOpen, setCommentOpen] = useState(false)
   const [commentAnchor, setCommentAnchor] = useState(null)
   const [commentCount, setCommentCount] = useState(0)
@@ -106,7 +109,52 @@ export default function BlockItem({ block, pageId, onUpdate, onDelete, onConvert
   const slashRef = useRef(null)
   const debounceRef = useRef(null)
   const isInternalRef = useRef(false)
+  const savedCursorRef = useRef(null)
   const navigate = useNavigate()
+
+  const saveCursorPosition = (el) => {
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0) return null
+    const range = sel.getRangeAt(0)
+    if (!el.contains(range.startContainer)) return null
+    let offset = 0
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    let node
+    while ((node = walker.nextNode())) {
+      if (node === range.startContainer) {
+        offset += range.startOffset
+        break
+      }
+      offset += node.textContent.length
+    }
+    return offset
+  }
+
+  const restoreCursorPosition = (el, offset) => {
+    if (offset === null || offset === undefined || !el) return
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    let node
+    let remaining = offset
+    while ((node = walker.nextNode())) {
+      const len = node.textContent.length
+      if (remaining <= len) {
+        const range = document.createRange()
+        range.setStart(node, remaining)
+        range.collapse(true)
+        const sel = window.getSelection()
+        sel.removeAllRanges()
+        sel.addRange(range)
+        return
+      }
+      remaining -= len
+    }
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    range.collapse(false)
+    const sel = window.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(range)
+  }
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: block.id,
@@ -120,14 +168,24 @@ export default function BlockItem({ block, pageId, onUpdate, onDelete, onConvert
   }
 
   useEffect(() => {
+    const saved = savedCursorRef.current
     setContent(block.content || '')
     if (editorRef.current && !isInternalRef.current) {
       editorRef.current.innerHTML = block.content || ''
     }
     isInternalRef.current = false
+    if (saved !== null && editorRef.current) {
+      requestAnimationFrame(() => restoreCursorPosition(editorRef.current, saved))
+    }
+    savedCursorRef.current = null
   }, [block.content])
   useEffect(() => { setType(block.type || 'text') }, [block.type])
   useEffect(() => { setChecked(block.checked || false) }, [block.checked])
+  useEffect(() => {
+    if (block.type === 'file' && block.meta) {
+      try { setFileMeta(JSON.parse(block.meta)) } catch {}
+    }
+  }, [block.meta, block.type])
 
   useEffect(() => {
     if (type !== 'divider' && type !== 'code' && type !== 'database' && type !== 'table' && type !== 'template_button') {
@@ -228,6 +286,9 @@ export default function BlockItem({ block, pageId, onUpdate, onDelete, onConvert
   }
 
   const handleInput = (e) => {
+    if (type === 'code' && editorRef.current) {
+      savedCursorRef.current = saveCursorPosition(editorRef.current)
+    }
     const html = e.currentTarget.innerHTML
     isInternalRef.current = true
     setContent(html)
@@ -364,6 +425,35 @@ export default function BlockItem({ block, pageId, onUpdate, onDelete, onConvert
       await navigator.clipboard.writeText(content.replace(/<[^>]*>/g, ''))
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
+    } catch (err) { console.error(err) }
+  }
+
+  const handleBlockFileUpload = async (file) => {
+    if (!file || !pageId || !block.id) return
+    setFileUploading(true)
+    try {
+      const formData = new FormData()
+      formData.append('file', file)
+      const res = await api.post(`/pages/${pageId}/blocks/${block.id}/upload`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+      if (res.data.meta) {
+        try { setFileMeta(JSON.parse(res.data.meta)) } catch {}
+      }
+      setContent(res.data.content || '')
+      saveContent(res.data.content || '', 'file')
+      onUpdate()
+    } catch (err) { console.error(err) }
+    setFileUploading(false)
+  }
+
+  const handleRemoveFile = async () => {
+    setContent('')
+    setFileMeta(null)
+    saveContent('', 'file')
+    try {
+      await api.patch(`/pages/${pageId}/blocks/${block.id}`, { content: '', meta: null })
+      onUpdate()
     } catch (err) { console.error(err) }
   }
 
@@ -711,6 +801,8 @@ export default function BlockItem({ block, pageId, onUpdate, onDelete, onConvert
 
   if (type === 'file') {
     const fileUrl = content.replace(/<[^>]*>/g, '').trim()
+    const fileName = fileMeta?.filename || fileUrl.split('/').pop() || ''
+    const fileSize = fileMeta?.size
     return (
       <Box ref={setNodeRef} style={style} className="group" sx={{ position: 'relative', my: 1 }} onContextMenu={handleContextMenu}>
         {userRole !== 'viewer' && (
@@ -721,17 +813,30 @@ export default function BlockItem({ block, pageId, onUpdate, onDelete, onConvert
           </IconButton>
         )}
         {fileUrl ? (
-          <Box component="a" href={fileUrl} target="_blank" sx={{ display: 'flex', alignItems: 'center', gap: 1, p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1, textDecoration: 'none', color: 'inherit' }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, p: 1.5, border: 1, borderColor: 'divider', borderRadius: 1 }}>
             <Typography sx={{ fontSize: 24 }}>📎</Typography>
-            <Box>
-              <Typography variant="body2" sx={{ fontWeight: 500 }}>{fileUrl.split('/').pop() || 'Archivo'}</Typography>
-              <Typography variant="caption" sx={{ color: 'text.secondary' }}>{fileUrl}</Typography>
+            <Box sx={{ flex: 1 }}>
+              <Typography variant="body2" sx={{ fontWeight: 500 }}>{fileName || 'Archivo'}</Typography>
+              <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                {fileSize ? (fileSize > 1024 * 1024 ? `${(fileSize / 1024 / 1024).toFixed(1)} MB` : `${(fileSize / 1024).toFixed(1)} KB`) : fileUrl}
+              </Typography>
             </Box>
+            <Box component="a" href={`/${fileUrl}`} target="_blank" download
+              sx={{ textDecoration: 'none' }}>
+              <IconButton size="small"><Typography sx={{ fontSize: 12 }}>⬇</Typography></IconButton>
+            </Box>
+            {userRole !== 'viewer' && (
+              <IconButton size="small" onClick={handleRemoveFile} sx={{ color: 'text.secondary' }}>
+                <Delete sx={{ fontSize: 16 }} />
+              </IconButton>
+            )}
           </Box>
         ) : userRole !== 'viewer' ? (
-          <TextField size="small" fullWidth placeholder="Pegar URL del archivo..."
-            onChange={(e) => { const v = e.target.value; if (v.startsWith('http')) { setContent(v); saveContent(v) } }}
-            sx={{ '& input': { fontSize: 13 } }} />
+          <Box sx={{ p: 1, border: '2px dashed', borderColor: fileUploading ? 'primary.main' : 'divider',
+            borderRadius: 1, bgcolor: fileUploading ? 'action.hover' : 'transparent', transition: 'all 0.2s' }}>
+            <SingleImageDropzone value={null} onChange={handleBlockFileUpload} disabled={fileUploading}
+              width="100%" height={80} />
+          </Box>
         ) : null}
         {contextMenuEl}
       </Box>
@@ -866,6 +971,7 @@ export default function BlockItem({ block, pageId, onUpdate, onDelete, onConvert
       ) : (
         <Box sx={{ flex: 1, position: 'relative' }}>
           <Box ref={editorRef}
+            id={type?.startsWith('heading') ? `heading-${block.id}` : undefined}
             contentEditable={userRole !== 'viewer'} suppressContentEditableWarning
             onInput={handleInput} onKeyDown={handleKeyDown}
             sx={{ ...blockStyle, outline: 'none', minHeight: 24, py: 0.25 }}

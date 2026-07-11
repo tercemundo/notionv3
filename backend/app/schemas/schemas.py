@@ -126,6 +126,9 @@ class PageUpdate(BaseModel):
     icon: Optional[str] = None
     cover: Optional[str] = None
     is_favorite: Optional[bool] = None
+    is_archived: Optional[bool] = None
+    small_text: Optional[bool] = None
+    full_width: Optional[bool] = None
     is_wiki: Optional[bool] = None
     owner_id: Optional[int] = None
     verified: Optional[bool] = None
@@ -142,6 +145,9 @@ class PageResponse(BaseModel):
     icon: Optional[str] = "📄"
     cover: Optional[str] = None
     is_favorite: bool = False
+    is_archived: bool = False
+    small_text: bool = False
+    full_width: bool = False
     is_wiki: bool = False
     verified: bool = False
     verified_by_id: Optional[int] = None
@@ -158,7 +164,7 @@ class PageResponse(BaseModel):
     class Config:
         from_attributes = True
 
-    @field_validator("is_favorite", "is_wiki", "verified", mode="before")
+    @field_validator("is_favorite", "is_wiki", "verified", "is_archived", mode="before")
     @classmethod
     def coerce_bool(cls, v):
         return bool(v) if v is not None else False
@@ -168,6 +174,7 @@ class PageTreeResponse(BaseModel):
     title: Optional[str] = "Sin título"
     icon: Optional[str] = "📄"
     is_favorite: bool = False
+    is_archived: bool = False
     is_wiki: bool = False
     verified: bool = False
     owner_id: Optional[int] = None
@@ -178,7 +185,7 @@ class PageTreeResponse(BaseModel):
     class Config:
         from_attributes = True
 
-    @field_validator("is_favorite", "is_wiki", "verified", mode="before")
+    @field_validator("is_favorite", "is_wiki", "verified", "is_archived", mode="before")
     @classmethod
     def coerce_bool(cls, v):
         return bool(v) if v is not None else False
@@ -189,7 +196,6 @@ class BlockCreate(BaseModel):
     checked: Optional[bool] = False
     order: Optional[int] = 0
     meta: Optional[str] = None
-    page_id: int
 
 class BlockUpdate(BaseModel):
     type: Optional[str] = None
@@ -219,7 +225,7 @@ class PageDetailResponse(PageResponse):
     class Config:
         from_attributes = True
 
-    @field_validator("is_favorite", "is_wiki", "verified", mode="before")
+    @field_validator("is_favorite", "is_wiki", "verified", "is_archived", "small_text", "full_width", mode="before")
     @classmethod
     def coerce_bool(cls, v):
         return bool(v) if v is not None else False

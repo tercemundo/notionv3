@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   Box, Typography, IconButton, Collapse, TextField, Dialog, DialogTitle,
   DialogContent, DialogActions, Button, ListItemButton,
-  ListItemText, ListItemIcon, Divider, Tooltip, Menu, MenuItem
+  ListItemText, ListItemIcon, Divider, Tooltip, Menu, MenuItem, Popover
 } from '@mui/material'
 import {
   Star as StarIcon, StarBorder as StarBorderIcon, ExpandMore, ChevronRight,
@@ -18,8 +18,10 @@ import api from '../services/api'
 import ColorModeContext from '../theme/ColorModeContext'
 import NotificationBell from './NotificationBell'
 import TwoFactorSetup from './TwoFactorSetup'
+import TrashBox from './TrashBox'
+import IconPicker from './IconPicker'
 
-function SortablePageItem({ page, onSelect, selectedId, onToggleFavorite, onRename, onMovePage, depth, userRole, onDelete }) {
+function SortablePageItem({ page, onSelect, selectedId, onToggleFavorite, onRename, onMovePage, depth, userRole, onDelete, onIconChange }) {
   const [menuAnchor, setMenuAnchor] = useState(null)
   const [ctxMenu, setCtxMenu] = useState(null)
   const [open, setOpen] = useState(depth < 2)
@@ -86,7 +88,11 @@ function SortablePageItem({ page, onSelect, selectedId, onToggleFavorite, onRena
             ) : <Box sx={{ width: 20 }} />}
           </Box>
           <Typography variant="body2" sx={{ mr: 0.5, flexShrink: 0, fontSize: 15, lineHeight: '20px' }}>
-            {page.icon || '📄'}
+            {userRole !== 'viewer' ? (
+              <IconPicker value={page.icon} onChange={(icon) => onIconChange?.(page.id, icon)}>
+                <span>{page.icon || '📄'}</span>
+              </IconPicker>
+            ) : (page.icon || '📄')}
           </Typography>
           {editing ? (
             <TextField size="small" variant="standard" value={editTitle}
@@ -124,7 +130,7 @@ function SortablePageItem({ page, onSelect, selectedId, onToggleFavorite, onRena
             anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}>
             <MenuItem onClick={() => { setMenuAnchor(null); onDelete(page.id) }}>
               <ListItemIcon><TrashIcon sx={{ fontSize: 18 }} /></ListItemIcon>
-              <ListItemText>Eliminar</ListItemText>
+              <ListItemText>Mover a papelera</ListItemText>
             </MenuItem>
           </Menu>
           <Menu open={ctxMenu !== null} onClose={closeCtxMenu}
@@ -132,7 +138,7 @@ function SortablePageItem({ page, onSelect, selectedId, onToggleFavorite, onRena
             anchorPosition={ctxMenu !== null ? { top: ctxMenu.mouseY, left: ctxMenu.mouseX } : undefined}>
             <MenuItem onClick={() => { closeCtxMenu(); onDelete(page.id) }} sx={{ color: 'error.main' }}>
               <ListItemIcon><TrashIcon sx={{ fontSize: 18 }} /></ListItemIcon>
-              <ListItemText>Eliminar página</ListItemText>
+              <ListItemText>Mover a papelera</ListItemText>
             </MenuItem>
           </Menu>
         </Box>
@@ -149,7 +155,7 @@ function SortablePageItem({ page, onSelect, selectedId, onToggleFavorite, onRena
   )
 }
 
-function SectionGroup({ groupKey, group, isCollapsed, onToggle, onSelect, selectedId, onToggleFavorite, onPageUpdated, userRole, onDelete }) {
+function SectionGroup({ groupKey, group, isCollapsed, onToggle, onSelect, selectedId, onToggleFavorite, onPageUpdated, userRole, onDelete, onIconChange }) {
   const { setNodeRef, isOver } = useDroppable({ id: `section-root-${groupKey}` })
   return (
     <Box sx={{ mb: 0.5 }}>
@@ -179,7 +185,7 @@ function SectionGroup({ groupKey, group, isCollapsed, onToggle, onSelect, select
             <SortablePageItem key={page.id} page={page} onSelect={onSelect}
               selectedId={selectedId} onToggleFavorite={onToggleFavorite}
               onRename={onPageUpdated} onMovePage={onPageUpdated} depth={0}
-              userRole={userRole} onDelete={onDelete} />
+              userRole={userRole} onDelete={onDelete} onIconChange={onIconChange} />
           )) || null}
         </SortableContext>
       </Collapse>
@@ -195,6 +201,7 @@ export default function Sidebar({ pages, onSelectPage, selectedPageId, onPageUpd
   const [localPages, setLocalPages] = useState(pages)
   const [collapsedSections, setCollapsedSections] = useState({})
   const [deleteTarget, setDeleteTarget] = useState(null)
+  const [trashAnchor, setTrashAnchor] = useState(null)
   const navigate = useNavigate()
   const colorMode = useContext(ColorModeContext)
 
@@ -272,7 +279,7 @@ export default function Sidebar({ pages, onSelectPage, selectedPageId, onPageUpd
       await api.delete(`/workspaces/${wsId}/pages/${deleteTarget}`)
       setDeleteTarget(null)
       onPageUpdated()
-    } catch (err) { console.error('Failed to delete page:', err.response?.data || err.message) }
+    } catch (err) { console.error('Failed to archive page:', err.response?.data || err.message) }
   }
 
   const groupedPages = (teamspaces.length > 0) ? (() => {
@@ -297,6 +304,14 @@ export default function Sidebar({ pages, onSelectPage, selectedPageId, onPageUpd
     } catch (err) {
       console.error('Failed to create page:', err.response?.data || err.message)
     }
+  }
+
+  const handleIconChange = async (pageId, icon) => {
+    const wsId = JSON.parse(localStorage.getItem('user') || '{}').workspace_id || 1
+    try {
+      await api.patch(`/workspaces/${wsId}/pages/${pageId}`, { icon })
+      onPageUpdated()
+    } catch (err) { console.error(err) }
   }
 
   return (
@@ -432,7 +447,7 @@ export default function Sidebar({ pages, onSelectPage, selectedPageId, onPageUpd
               onToggle={() => toggleSection(key)}
               onSelect={onSelectPage} selectedId={selectedPageId}
               onToggleFavorite={toggleFavorite} onPageUpdated={onPageUpdated}
-              userRole={userRole} onDelete={setDeleteTarget} />
+              userRole={userRole} onDelete={setDeleteTarget} onIconChange={handleIconChange} />
           ))}
         </DndContext>
       </Box>
@@ -479,6 +494,14 @@ export default function Sidebar({ pages, onSelectPage, selectedPageId, onPageUpd
           <ListItemText primary="Seguridad 2FA"
             primaryTypographyProps={{ sx: { fontSize: 14, color: 'text.secondary' } }} />
         </ListItemButton>
+        <ListItemButton dense onClick={(e) => setTrashAnchor(e.currentTarget)}
+          sx={{ borderRadius: 1, py: 0.5, minHeight: 32 }}>
+          <ListItemIcon sx={{ minWidth: 24 }}>
+            <TrashIcon sx={{ fontSize: 18, color: 'text.secondary' }} />
+          </ListItemIcon>
+          <ListItemText primary="Papelera"
+            primaryTypographyProps={{ sx: { fontSize: 14, color: 'text.secondary' } }} />
+        </ListItemButton>
         <ListItemButton dense onClick={onLogout}
           sx={{ borderRadius: 1, py: 0.5, minHeight: 32 }}>
           <ListItemIcon sx={{ minWidth: 24 }}>
@@ -489,14 +512,28 @@ export default function Sidebar({ pages, onSelectPage, selectedPageId, onPageUpd
         </ListItemButton>
       </Box>
 
+      <Popover
+        open={Boolean(trashAnchor)}
+        anchorEl={trashAnchor}
+        onClose={() => setTrashAnchor(null)}
+        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+      >
+        <TrashBox
+          workspaceId={JSON.parse(localStorage.getItem('user') || '{}').workspace_id || 1}
+          onSelectPage={(id) => { setTrashAnchor(null); onSelectPage(id) }}
+          onRefresh={onPageUpdated}
+        />
+      </Popover>
+
       <Dialog open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)}>
-        <DialogTitle>Eliminar página</DialogTitle>
+        <DialogTitle>Mover a papelera</DialogTitle>
         <DialogContent>
-          <Typography variant="body2">¿Estás seguro de eliminar esta página? Esta acción no se puede deshacer.</Typography>
+          <Typography variant="body2">¿Estás seguro de mover esta página a la papelera? Podrás restaurarla después.</Typography>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDeleteTarget(null)}>Cancelar</Button>
-          <Button onClick={handleDeleteConfirm} color="error" variant="contained">Eliminar</Button>
+          <Button onClick={handleDeleteConfirm} color="error" variant="contained">Mover</Button>
         </DialogActions>
       </Dialog>
 

@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 import json
-from fastapi import APIRouter, Depends, HTTPException
+import os
+import uuid
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
 from app.db.database import get_db
 from app.models.models import Block, Page, PageVersion
@@ -86,6 +88,37 @@ def delete_block(page_id: int, block_id: int,
     db.delete(block)
     db.commit()
     _snapshot_page(page_id, db, current_user)
+
+
+@router.post("/{block_id}/upload", response_model=BlockResponse)
+def upload_block_file(page_id: int, block_id: int,
+                      file: UploadFile = File(...),
+                      db: Session = Depends(get_db),
+                      current_user: User = Depends(require_editor_or_admin)):
+    block = db.query(Block).filter(Block.id == block_id, Block.page_id == page_id).first()
+    if not block:
+        raise HTTPException(status_code=404, detail="Block not found")
+
+    MAX_SIZE = 20 * 1024 * 1024
+    contents = file.file.read()
+    if len(contents) > MAX_SIZE:
+        raise HTTPException(status_code=400, detail="File too large. Maximum size is 20MB.")
+
+    upload_dir = os.path.join("uploads", "blocks")
+    os.makedirs(upload_dir, exist_ok=True)
+    safe_name = f"{uuid.uuid4()}_{file.filename.replace(os.sep, '_')}"
+    file_path = os.path.join(upload_dir, safe_name)
+    with open(file_path, "wb") as f:
+        f.write(contents)
+
+    stored_path = f"uploads/blocks/{safe_name}"
+    meta = json.dumps({"filename": file.filename, "size": len(contents), "path": stored_path})
+    block.content = stored_path
+    block.meta = meta
+    db.commit()
+    db.refresh(block)
+    _snapshot_page(page_id, db, current_user)
+    return BlockResponse.model_validate(block)
 
 
 @router.post("/{block_id}/apply-template", status_code=201)

@@ -1,12 +1,17 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { Box, IconButton, Tooltip, Typography, Chip, Skeleton } from '@mui/material'
-import { Search as SearchIcon, Menu as MenuIcon, Close as CloseIcon } from '@mui/icons-material'
+import { Box, Typography } from '@mui/material'
 import Sidebar from '../components/Sidebar'
 import PageEditor from '../components/PageEditor'
 import QuickSearch from '../components/QuickSearch'
 import UserMenu from '../components/UserMenu'
 import UserPreferencesDialog from '../components/UserPreferencesDialog'
+import ConfirmModal from '../components/ConfirmModal'
+import Banner from '../components/Banner'
+import Cover from '../components/Cover'
+import CoverImageModal from '../components/CoverImageModal'
+import Navbar from '../components/Navbar'
+import TableOfContents from '../components/TableOfContents'
 import { PageSkeleton } from '../components/LoadingSkeleton'
 import api from '../services/api'
 
@@ -26,6 +31,10 @@ export default function Dashboard({ user, onLogout }) {
   const [preferencesOpen, setPreferencesOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem('sidebarOpen') !== 'false')
   const [loading, setLoading] = useState(true)
+  const [currentPage, setCurrentPage] = useState(null)
+  const [deleteTarget, setDeleteTarget] = useState(null)
+  const [showToc, setShowToc] = useState(false)
+  const [focusMode, setFocusMode] = useState(false)
   const navigate = useNavigate()
 
   const userRole = user?.role || 'editor'
@@ -79,6 +88,16 @@ export default function Dashboard({ user, onLogout }) {
     })
   }
 
+  const handleDeleteConfirm = async () => {
+    if (!deleteTarget) return
+    try {
+      await api.patch(`/workspaces/${workspaceId}/pages/${deleteTarget.id}`, { is_archived: true })
+      setDeleteTarget(null)
+      handlePageUpdated()
+      if (selectedPageId === deleteTarget.id) navigate('/')
+    } catch (err) { console.error(err) }
+  }
+
   useEffect(() => {
     localStorage.setItem('openTabs', JSON.stringify(openTabs))
   }, [openTabs])
@@ -120,56 +139,50 @@ export default function Dashboard({ user, onLogout }) {
     setEditorVersion(v => v + 1)
   }
 
+  useEffect(() => {
+    if (!selectedPageId) { setCurrentPage(null); return }
+    let cancelled = false
+    api.get(`/workspaces/${workspaceId}/pages/${selectedPageId}`)
+      .then(res => { if (!cancelled) setCurrentPage(res.data) })
+      .catch(() => { if (!cancelled) setCurrentPage(null) })
+    return () => { cancelled = true }
+  }, [selectedPageId, workspaceId, editorVersion])
+
   return (
     <Box sx={{ display: 'flex', height: '100vh', bgcolor: 'background.default', flexDirection: 'column' }}>
       <Box sx={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-        {sidebarOpen && (
+        {sidebarOpen && !focusMode && (
           <Sidebar pages={pages} onSelectPage={handleSelectPage}
             selectedPageId={selectedPageId} onPageUpdated={handlePageUpdated}
             user={user} onLogout={onLogout} userRole={userRole} />
         )}
         <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', borderBottom: 1, borderColor: 'divider',
-            bgcolor: 'background.paper', minHeight: 36 }}>
-            <IconButton size="small" onClick={toggleSidebar}
-              sx={{ mx: 0.5, '&:hover': { bgcolor: 'action.hover' } }}>
-              <MenuIcon sx={{ fontSize: 18 }} />
-            </IconButton>
-            <Box sx={{ display: 'flex', gap: 0, overflow: 'auto', flex: 1 }}>
-              {openTabs.map(tab => (
-                <Box key={tab.pageId} onClick={() => handleSelectPage(tab.pageId)}
-                  onMouseDown={(e) => e.button === 1 && closeTab(tab.pageId, e)}
-                  sx={{
-                    display: 'flex', alignItems: 'center', gap: 0.5, px: 1, py: 0.5,
-                    cursor: 'pointer', borderBottom: selectedPageId === tab.pageId ? 2 : 0,
-                    borderColor: 'primary.main', minWidth: 100, maxWidth: 200,
-                    bgcolor: selectedPageId === tab.pageId ? 'action.selected' : 'transparent',
-                    '&:hover': { bgcolor: 'action.hover' }, userSelect: 'none',
-                  }}>
-                  <Typography variant="body2" sx={{ fontSize: 12 }}>{tab.icon || '📄'}</Typography>
-                  <Typography variant="body2" sx={{ fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>
-                    {tab.title || 'Sin título'}
-                  </Typography>
-                  <CloseIcon sx={{ fontSize: 14, color: 'text.disabled', '&:hover': { color: 'text.primary' } }}
-                    onClick={(e) => closeTab(tab.pageId, e)} />
-                </Box>
-              ))}
-            </Box>
-            <Tooltip title="Buscar (Ctrl+K)">
-              <IconButton size="small" onClick={() => setSearchOpen(true)} sx={{ mr: 0.5 }}>
-                <SearchIcon sx={{ fontSize: 18 }} />
-              </IconButton>
-            </Tooltip>
-            <UserMenu user={user} onLogout={onLogout} onOpenPreferences={() => setPreferencesOpen(true)} />
-          </Box>
+          <Navbar page={currentPage} workspaceId={workspaceId} sidebarOpen={sidebarOpen}
+            onToggleSidebar={toggleSidebar} onUpdated={handlePageUpdated}
+            onDelete={() => setDeleteTarget(currentPage)} userRole={userRole}
+            onToggleSmallText={() => {}} onToggleFullWidth={() => {}}
+            onToggleToc={() => setShowToc(v => !v)}
+            focusMode={focusMode} onToggleFocusMode={() => setFocusMode(v => !v)} />
           <Box sx={{ flex: 1, overflow: 'auto', position: 'relative' }}>
+            {currentPage?.is_archived && (
+              <Banner
+                pageId={selectedPageId}
+                workspaceId={workspaceId}
+                onRestore={() => { handlePageUpdated(); navigate('/') }}
+                onDelete={() => { handlePageUpdated(); navigate('/') }}
+              />
+            )}
             {loading ? (
               <PageSkeleton />
             ) : selectedPageId ? (
-              <PageEditor key={`${selectedPageId}-${editorVersion}`}
-                pageId={selectedPageId} workspaceId={workspaceId}
-                onPageUpdated={handlePageUpdated} userRole={userRole}
-                editorVersion={editorVersion} />
+              <Box className="cover-container">
+                <Cover url={currentPage?.cover} pageId={selectedPageId}
+                  workspaceId={workspaceId} onUpdated={handlePageUpdated} />
+                <PageEditor key={`${selectedPageId}-${editorVersion}`}
+                  pageId={selectedPageId} workspaceId={workspaceId}
+                  onPageUpdated={handlePageUpdated} userRole={currentPage?.is_archived ? 'viewer' : userRole}
+                  editorVersion={editorVersion} />
+              </Box>
             ) : (
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
                 height: '100%', color: 'text.secondary' }}>
@@ -179,9 +192,17 @@ export default function Dashboard({ user, onLogout }) {
             <QuickSearch open={searchOpen} onClose={() => setSearchOpen(false)}
               workspaceId={workspaceId} />
             <UserPreferencesDialog open={preferencesOpen} onClose={() => setPreferencesOpen(false)} />
+            <CoverImageModal pageId={selectedPageId} workspaceId={workspaceId}
+              onUpdated={handlePageUpdated} />
+            {showToc && !currentPage?.is_archived && (
+              <TableOfContents blocks={currentPage?.blocks || []} onClose={() => setShowToc(false)} />
+            )}
           </Box>
         </Box>
       </Box>
+      <ConfirmModal open={!!deleteTarget} onClose={() => setDeleteTarget(null)}
+        onConfirm={handleDeleteConfirm} title="Mover a papelera"
+        message={`¿Mover "${deleteTarget?.title || ''}" a la papelera?`} confirmText="Mover" />
     </Box>
   )
 }
